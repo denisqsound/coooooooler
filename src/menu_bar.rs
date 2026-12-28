@@ -1,8 +1,10 @@
 //! The menu bar icon with the speed and temperature of every fan.
 
 use crate::{
+    app_icon,
     app_settings::ModeKind,
     engine::{Engine, FanStatus, Snapshot},
+    heat::HeatSource,
     policy,
 };
 use objc2::{
@@ -14,8 +16,9 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSColor, NSControlSize, NSControlStateValueMixed,
     NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSProgressIndicator,
-    NSStatusBar, NSStatusItem, NSTextAlignment, NSTextField, NSVariableStatusItemLength, NSView,
+    NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSProgressIndicator, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextField,
+    NSVariableStatusItemLength, NSView,
 };
 use objc2_foundation::{
     NSActivityOptions, NSAppleEventManager, NSPoint, NSProcessInfo, NSRect, NSRunLoop,
@@ -23,6 +26,7 @@ use objc2_foundation::{
 };
 use std::{
     cell::RefCell,
+    path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -30,6 +34,8 @@ const APP_NAME: &str = "coooooooler";
 const ROW_WIDTH: f64 = 280.0;
 const ROW_HEIGHT: f64 = 44.0;
 const ROW_INSET: f64 = 14.0;
+const HEAT_ROW_HEIGHT: f64 = 24.0;
+const HEAT_ROWS: usize = 3;
 
 /// Requests from outside the window that the window has to carry out.
 #[derive(Default)]
@@ -56,6 +62,36 @@ impl WindowRequests {
     }
 }
 
+fn frame(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+/// Adds a line of text to a menu row.
+fn label(
+    view: &NSView,
+    frame: NSRect,
+    semibold: bool,
+    alignment: NSTextAlignment,
+    mtm: MainThreadMarker,
+) -> Retained<NSTextField> {
+    let field = NSTextField::labelWithString(&NSString::new(), mtm);
+    // SAFETY: AppKit defines these constants on every supported macOS.
+    let weight = unsafe {
+        if semibold {
+            NSFontWeightSemibold
+        } else {
+            NSFontWeightRegular
+        }
+    };
+    field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+        13.0, weight,
+    )));
+    field.setAlignment(alignment);
+    field.setFrame(frame);
+    view.addSubview(&field);
+    field
+}
+
 struct FanRow {
     view: Retained<NSView>,
     temperature: Retained<NSTextField>,
@@ -64,45 +100,19 @@ struct FanRow {
 }
 
 impl FanRow {
-    fn new(label: &str, mtm: MainThreadMarker) -> Self {
-        let frame = |x: f64, y: f64, width: f64, height: f64| {
-            NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
-        };
+    fn new(name: &str, mtm: MainThreadMarker) -> Self {
         let view =
             NSView::initWithFrame(NSView::alloc(mtm), frame(0.0, 0.0, ROW_WIDTH, ROW_HEIGHT));
-        let text = |rect: NSRect, semibold: bool, alignment: NSTextAlignment| {
-            let field = NSTextField::labelWithString(&NSString::new(), mtm);
-            // SAFETY: AppKit defines these constants on every supported macOS.
-            let weight = unsafe {
-                if semibold {
-                    NSFontWeightSemibold
-                } else {
-                    NSFontWeightRegular
-                }
-            };
-            field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-                13.0, weight,
-            )));
-            field.setAlignment(alignment);
-            field.setFrame(rect);
-            view.addSubview(&field);
-            field
+        let text = |x: f64, width: f64, semibold: bool, alignment: NSTextAlignment| {
+            label(&view, frame(x, 21.0, width, 17.0), semibold, alignment, mtm)
         };
-
-        let name = text(
-            frame(ROW_INSET, 21.0, 120.0, 17.0),
-            true,
-            NSTextAlignment::Left,
-        );
-        name.setStringValue(&NSString::from_str(label));
-        let temperature = text(
-            frame(140.0, 21.0, 40.0, 17.0),
-            false,
-            NSTextAlignment::Right,
-        );
+        text(ROW_INSET, 120.0, true, NSTextAlignment::Left)
+            .setStringValue(&NSString::from_str(name));
+        let temperature = text(140.0, 40.0, false, NSTextAlignment::Right);
         temperature.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let speed = text(
-            frame(180.0, 21.0, ROW_WIDTH - ROW_INSET - 180.0, 17.0),
+            180.0,
+            ROW_WIDTH - ROW_INSET - 180.0,
             false,
             NSTextAlignment::Right,
         );
@@ -140,11 +150,67 @@ impl FanRow {
     }
 }
 
+/// An app and the power it uses.
+struct HeatRow {
+    view: Retained<NSView>,
+    icon: Retained<NSImageView>,
+    icon_path: RefCell<PathBuf>,
+    name: Retained<NSTextField>,
+    power: Retained<NSTextField>,
+}
+
+impl HeatRow {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let view = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            frame(0.0, 0.0, ROW_WIDTH, HEAT_ROW_HEIGHT),
+        );
+        let icon = NSImageView::new(mtm);
+        icon.setFrame(frame(ROW_INSET, 4.0, 16.0, 16.0));
+        view.addSubview(&icon);
+        let power_x = ROW_WIDTH - ROW_INSET - 60.0;
+        let name = label(
+            &view,
+            frame(ROW_INSET + 22.0, 3.0, power_x - ROW_INSET - 22.0, 17.0),
+            false,
+            NSTextAlignment::Left,
+            mtm,
+        );
+        name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let power = label(
+            &view,
+            frame(power_x, 3.0, 60.0, 17.0),
+            false,
+            NSTextAlignment::Right,
+            mtm,
+        );
+
+        Self {
+            view,
+            icon,
+            icon_path: RefCell::default(),
+            name,
+            power,
+        }
+    }
+
+    fn update(&self, source: &HeatSource) {
+        if *self.icon_path.borrow() != source.path {
+            self.icon.setImage(Some(&app_icon::of_file(&source.path)));
+            self.icon_path.replace(source.path.clone());
+        }
+        self.name.setStringValue(&NSString::from_str(&source.name));
+        self.power
+            .setStringValue(&NSString::from_str(&source.power()));
+    }
+}
+
 struct Ivars {
     engine: Engine,
     requests: &'static WindowRequests,
     wake_window: Box<dyn Fn()>,
     rows: RefCell<Vec<FanRow>>,
+    heat_rows: RefCell<Vec<HeatRow>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
@@ -246,6 +312,10 @@ impl Controller {
         for (row, fan) in self.ivars().rows.borrow().iter().zip(&snapshot.fans) {
             row.update(fan);
         }
+        let sources = snapshot.heat_sources.as_deref().unwrap_or_default();
+        for (row, source) in self.ivars().heat_rows.borrow().iter().zip(sources) {
+            row.update(source);
+        }
     }
 
     fn rebuild(&self, menu: &NSMenu) {
@@ -270,8 +340,24 @@ impl Controller {
             menu.addItem(&self.item("No fan data yet", None, ""));
         }
         self.ivars().rows.replace(rows);
-        self.update_rows(&snapshot);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+        let sources = snapshot.heat_sources.as_ref().map_or(0, Vec::len);
+        let heat_rows: Vec<_> = (0..sources.min(HEAT_ROWS))
+            .map(|_| HeatRow::new(mtm))
+            .collect();
+        if !heat_rows.is_empty() {
+            menu.addItem(&self.item("Producing the most heat", None, ""));
+            for row in &heat_rows {
+                let item = NSMenuItem::new(mtm);
+                item.setView(Some(&row.view));
+                item.setEnabled(false);
+                menu.addItem(&item);
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        self.ivars().heat_rows.replace(heat_rows);
+        self.update_rows(&snapshot);
 
         if snapshot.access.can_control() {
             let fans = &snapshot.settings.fans;
@@ -336,6 +422,7 @@ impl MenuBar {
                 requests,
                 wake_window: Box::new(wake_window),
                 rows: RefCell::default(),
+                heat_rows: RefCell::default(),
                 timer: RefCell::default(),
             },
             mtm,

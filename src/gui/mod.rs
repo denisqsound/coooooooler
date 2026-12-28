@@ -5,9 +5,11 @@ mod theme;
 mod widgets;
 
 use crate::{
+    app_icon,
     app_settings::{AppSettings, FanControlMode, ModeKind},
     config::{ReduceOp, TargetSelector},
     engine::{Access, Engine, FanStatus, REFRESH_INTERVAL_RANGE_MS, Snapshot},
+    heat::{HeatSource, MAX_SOURCES},
     helper_install::HelperAction,
     menu_bar::{self, MenuBar, WindowRequests},
     policy::FULL_SPEED_TEMP_RANGE_C,
@@ -18,24 +20,32 @@ use crate::{
 };
 use chart::Chart;
 use eframe::egui::{
-    self, Align, Button, DragValue, Key, Layout, Modifiers, Popup, PopupCloseBehavior, Sense,
-    Stroke, Ui, ViewportCommand, vec2,
+    self, Align, Button, ColorImage, DragValue, Key, Layout, Modifiers, Popup, PopupCloseBehavior,
+    RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, ViewportCommand, vec2,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use theme::Palette;
 
 const APP_DISPLAY_NAME: &str = "coooooooler";
 const MARGIN: f32 = 24.0;
+/// Heading and rows of the list of apps.
+const HEAT_SECTION_HEIGHT: f32 = 28.0 + MAX_SOURCES as f32 * widgets::HEAT_ROW_HEIGHT;
+/// Power that fills a bar in that list, unless an app uses more.
+const HEAT_SCALE_WATTS: f64 = 5.0;
 
 pub fn run(instance_guard: SingleInstanceGuard, start_hidden: bool) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_DISPLAY_NAME)
-            .with_inner_size([760.0, 620.0])
-            .with_min_inner_size([680.0, 560.0])
+            .with_inner_size([760.0, 780.0])
+            .with_min_inner_size([680.0, 640.0])
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false)
@@ -74,6 +84,7 @@ struct FanControlApp {
     quitting: bool,
     selected_fan: usize,
     custom_sensor: String,
+    icons: HashMap<PathBuf, Option<TextureHandle>>,
 }
 
 impl FanControlApp {
@@ -123,6 +134,7 @@ impl FanControlApp {
             quitting: false,
             selected_fan: 0,
             custom_sensor: String::new(),
+            icons: HashMap::new(),
         }
     }
 
@@ -340,8 +352,11 @@ impl FanControlApp {
             },
             sensor_name: &|label| capitalized(&sensor_name(label)),
         }
-        // Leaves room for the sentence and the footer below.
-        .show(ui, (ui.available_height() - 66.0).max(170.0));
+        // Leaves room for the sentence, the apps and the footer below.
+        .show(
+            ui,
+            (ui.available_height() - 82.0 - HEAT_SECTION_HEIGHT).max(170.0),
+        );
         ui.add_space(4.0);
 
         let mut mode = fan.mode.clone();
@@ -356,6 +371,61 @@ impl FanControlApp {
             self.engine
                 .edit_settings(|settings| settings.set_mode(index, &mode));
         }
+    }
+
+    /// Lists the apps that use the most power.
+    fn heat_sources(&mut self, ui: &mut Ui, sources: Option<&[HeatSource]>) {
+        // The height stays the same for any number of apps, so that nothing
+        // below or above moves.
+        let size = vec2(ui.available_width(), HEAT_SECTION_HEIGHT);
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(size);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.set_height(28.0);
+                ui.label(RichText::new("Producing the most heat").font(theme::strong(13.0)));
+            })
+            .response
+            .on_hover_text(
+                "CPU power of your apps and tools. One watt of power becomes one watt of heat. \
+                 Graphics and macOS services are not included.",
+            );
+
+            match sources {
+                None => {
+                    ui.weak("Measuring…");
+                }
+                Some([]) => {
+                    ui.weak("No app uses much power right now.");
+                }
+                Some(sources) => {
+                    let scale = sources[0].watts.max(HEAT_SCALE_WATTS);
+                    for source in sources {
+                        let icon = self.icon(ui.ctx(), &source.path);
+                        widgets::heat_row(ui, source, icon.as_ref(), scale);
+                    }
+                }
+            }
+        });
+    }
+
+    fn icon(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
+        const PIXELS: usize = 36;
+        // Build tools can run a new executable every few seconds.
+        if self.icons.len() > 64 {
+            self.icons.clear();
+        }
+        self.icons
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                let pixels = app_icon::pixels(path, PIXELS)?;
+                Some(ctx.load_texture(
+                    path.to_string_lossy(),
+                    ColorImage::from_rgba_premultiplied([PIXELS, PIXELS], &pixels),
+                    TextureOptions::LINEAR,
+                ))
+            })
+            .clone()
     }
 
     /// Spells out the mode, with the adjustable parts inline.
@@ -525,6 +595,8 @@ impl eframe::App for FanControlApp {
                                 self.fans(ui, &snapshot);
                                 ui.add_space(8.0);
                                 self.controls(ui, &snapshot);
+                                ui.add_space(8.0);
+                                self.heat_sources(ui, snapshot.heat_sources.as_deref());
                                 ui.add_space(6.0);
                                 ui.weak(footer(&snapshot.settings));
                             });

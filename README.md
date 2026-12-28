@@ -10,6 +10,7 @@ This project focuses on a simple workflow for M-series MacBooks:
 - switch back to system control at any time
 - force maximum cooling when needed
 - see the speed and temperature of every fan in the menu bar
+- see which apps produce the most heat
 
 The app currently targets Apple Silicon only. Intel Macs are out of scope.
 
@@ -43,6 +44,17 @@ the mode of all fans.
 Closing the window keeps the app running in the menu bar. To quit when the window closes,
 turn off `Keep running after closing the window` in `Settings`.
 
+## What Produces The Heat
+
+The window lists the five apps and tools that use the most power, the menu bar the top
+three. macOS counts the energy the CPU spends on every process, and practically all of it
+turns into heat. The values are averaged over about ten seconds.
+
+- helper processes count towards their app, so a browser is one entry with all of its tabs
+- command line tools appear under their own name, with all running copies added up
+- power used by the GPU is not included
+- processes of macOS and of other users are not included, because reading them needs root
+
 ## What Happens When The App Quits
 
 SMC keeps the last manual fan speed even after the program that set it is gone. The app
@@ -65,6 +77,7 @@ The last two need helper 0.2.0. The app offers to update an older one.
 
 - `src/engine.rs`: control loop on a background thread, independent of the window
 - `src/policy.rs`: how fast a fan should spin at a given temperature
+- `src/heat.rs`: power used by each app
 - `src/gui/`: main window
 - `src/menu_bar.rs`: menu bar icon and menu
 - `src/helper_server.rs`: privileged helper that writes to SMC

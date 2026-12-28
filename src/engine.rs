@@ -9,6 +9,7 @@ use crate::{
     config::{HysteresisState, TargetSelector},
     control_backend::ControlBackend,
     fan_control::{CONTROL_LEASE, FanControlPlan},
+    heat::{HeatMeter, HeatSource},
     helper_client::HelperClient,
     helper_install::{HelperAction, request_helper_action},
     helper_paths::helper_binary_path,
@@ -76,6 +77,8 @@ pub struct Snapshot {
     pub settings: AppSettings,
     pub fans: Vec<FanStatus>,
     pub sensors: Vec<SensorSnapshot>,
+    /// Apps that use the most power, the hottest first. `None` until measured.
+    pub heat_sources: Option<Vec<HeatSource>>,
     pub access: Access,
     pub helper_action: Option<HelperAction>,
     /// Problem with the last refresh. Goes away once a refresh succeeds.
@@ -145,6 +148,7 @@ impl Engine {
             shared: Arc::clone(&shared),
             smc: None,
             hysteresis: Vec::new(),
+            heat_meter: HeatMeter::default(),
             settings_path,
             saved_settings: settings,
             save_due: None,
@@ -203,6 +207,7 @@ struct Worker {
     shared: Arc<Shared>,
     smc: Option<AppleSmc>,
     hysteresis: Vec<HysteresisState>,
+    heat_meter: HeatMeter,
     settings_path: Option<PathBuf>,
     saved_settings: AppSettings,
     save_due: Option<Instant>,
@@ -348,12 +353,14 @@ impl Worker {
             });
         }
 
+        let heat_sources = self.heat_meter.sample();
         let (backend, access) = detect_access();
         {
             // Published before applying, which can take seconds the first time.
             let mut snapshot = self.shared.lock();
             snapshot.fans = statuses;
             snapshot.sensors = sensors;
+            snapshot.heat_sources = heat_sources;
             snapshot.access = access;
         }
         self.shared.notify();

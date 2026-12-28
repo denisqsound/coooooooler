@@ -1,9 +1,11 @@
+pub mod app_icon;
 pub mod app_settings;
 pub mod config;
 pub mod control_backend;
 pub mod engine;
 pub mod fan_control;
 pub mod gui;
+pub mod heat;
 pub mod helper_client;
 pub mod helper_install;
 pub mod helper_paths;

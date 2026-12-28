@@ -1,8 +1,10 @@
 use super::theme::{Palette, figures, small, strong};
-use crate::{engine::FanStatus, policy};
+use crate::{engine::FanStatus, heat::HeatSource, policy};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
-    WidgetInfo, WidgetType, pos2, vec2,
+    self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
+    TextFormat, TextureHandle, Ui, WidgetInfo, WidgetType, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 use std::f32::consts::TAU;
 
@@ -248,4 +250,66 @@ pub fn fan_readout(
     ui.painter()
         .galley(pos2(left, center.y + 24.0), detail, palette.muted);
     response
+}
+
+pub const HEAT_ROW_HEIGHT: f32 = 24.0;
+
+/// One app and the power it uses. The bar is neutral, because color stands for
+/// temperature. `scale_watts` fills it completely.
+pub fn heat_row(ui: &mut Ui, source: &HeatSource, icon: Option<&TextureHandle>, scale_watts: f64) {
+    const NAME_WIDTH: f32 = 220.0;
+    const POWER_WIDTH: f32 = 56.0;
+    let palette = Palette::of(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEAT_ROW_HEIGHT), Sense::hover());
+    let power = source.power();
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Label, true, format!("{}: {power}", source.name))
+    });
+
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 9.0, rect.center().y),
+        egui::Vec2::splat(18.0),
+    );
+    if let Some(icon) = icon {
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        ui.painter()
+            .image(icon.id(), icon_rect, whole, Color32::WHITE);
+    }
+
+    let mut name = LayoutJob::single_section(
+        source.name.clone(),
+        TextFormat::simple(super::theme::body(), palette.text),
+    );
+    name.wrap = TextWrapping::truncate_at_width(NAME_WIDTH);
+    let name = ui.painter().layout_job(name);
+    ui.painter().galley(
+        pos2(
+            icon_rect.right() + 8.0,
+            rect.center().y - name.size().y * 0.5,
+        ),
+        name,
+        palette.text,
+    );
+
+    let bar = Rect::from_x_y_ranges(
+        icon_rect.right() + 8.0 + NAME_WIDTH + 12.0..=rect.right() - POWER_WIDTH,
+        rect.center().y - 3.0..=rect.center().y + 3.0,
+    );
+    ui.painter().rect_filled(bar, 3.0, palette.control);
+    let share = (source.watts / scale_watts).clamp(0.0, 1.0) as f32;
+    let share = ui
+        .ctx()
+        .animate_value_with_time(ui.id().with(&source.path), share, 0.35);
+    let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(6.0));
+    ui.painter().rect_filled(filled, 3.0, palette.muted);
+
+    ui.painter().text(
+        rect.right_center(),
+        Align2::RIGHT_CENTER,
+        power,
+        super::theme::body(),
+        palette.text,
+    );
+    response.on_hover_text(source.path.display().to_string());
 }
