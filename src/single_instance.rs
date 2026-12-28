@@ -6,20 +6,27 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     process::Command,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver},
+    },
     thread,
-    time::Duration,
 };
+
+type ActivationCallback = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 pub struct SingleInstanceGuard {
     _pid_file: Option<File>,
     _pid_file_path: PathBuf,
     activation_socket_path: PathBuf,
     activation_rx: Receiver<()>,
+    on_activation: ActivationCallback,
 }
 
 impl SingleInstanceGuard {
-    pub fn acquire_or_activate_existing() -> Result<Option<Self>> {
+    /// Returns `None` if the app is already running. With `activate` the running
+    /// copy shows its window.
+    pub fn acquire(activate: bool) -> Result<Option<Self>> {
         let pid_file_path = pid_file_path()?;
         if let Some(parent) = pid_file_path.parent() {
             fs::create_dir_all(parent).with_context(|| {
@@ -27,20 +34,22 @@ impl SingleInstanceGuard {
             })?;
         }
 
-        if try_activate_existing_instance()? {
+        if contact_existing_instance(activate)? {
             return Ok(None);
         }
 
         let activation_socket_path = activation_socket_path()?;
-        let activation_rx = match start_activation_listener(&activation_socket_path) {
-            Ok(rx) => rx,
-            Err(err) => {
-                if is_addr_in_use_error(&err) && try_activate_existing_instance()? {
-                    return Ok(None);
+        let on_activation = ActivationCallback::default();
+        let activation_rx =
+            match start_activation_listener(&activation_socket_path, Arc::clone(&on_activation)) {
+                Ok(rx) => rx,
+                Err(err) => {
+                    if is_addr_in_use_error(&err) && contact_existing_instance(activate)? {
+                        return Ok(None);
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
+            };
 
         let pid_file = File::create(&pid_file_path)
             .with_context(|| format!("failed to create pid file `{}`", pid_file_path.display()))
@@ -54,7 +63,14 @@ impl SingleInstanceGuard {
             _pid_file_path: pid_file_path,
             activation_socket_path,
             activation_rx,
+            on_activation,
         }))
+    }
+
+    /// Registers a callback for when the app is started again. A hidden window
+    /// does not look for pending activations on its own.
+    pub fn on_activation(&self, callback: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_activation.set(Box::new(callback));
     }
 
     pub fn take_pending_activations(&self) -> usize {
@@ -70,7 +86,7 @@ pub fn show_already_running_notice() {
     let _ = Command::new("osascript")
         .arg("-e")
         .arg(
-            r#"display alert "Apple Silicon Fan Control" message "Another instance is already running." as warning"#,
+            r#"display alert "coooooooler" message "Another instance is already running." as warning"#,
         )
         .spawn();
 }
@@ -89,13 +105,19 @@ fn pid_file_path() -> Result<PathBuf> {
 }
 
 fn activation_socket_path() -> Result<PathBuf> {
+    if let Some(dir) = crate::helper_paths::dev_socket_dir() {
+        return Ok(dir.join("app.sock"));
+    }
     Ok(PathBuf::from(format!(
         "/tmp/apple-silicon-fan-control-{}.sock",
         unsafe { libc::geteuid() }
     )))
 }
 
-fn start_activation_listener(socket_path: &PathBuf) -> Result<Receiver<()>> {
+fn start_activation_listener(
+    socket_path: &PathBuf,
+    on_activation: ActivationCallback,
+) -> Result<Receiver<()>> {
     if socket_path.exists() {
         let _ = fs::remove_file(socket_path);
     }
@@ -118,6 +140,9 @@ fn start_activation_listener(socket_path: &PathBuf) -> Result<Receiver<()>> {
             let mut reader = BufReader::new(stream);
             if reader.read_line(&mut line).is_ok() && line.trim() == "activate" {
                 let _ = tx.send(());
+                if let Some(on_activation) = on_activation.get() {
+                    on_activation();
+                }
             }
         }
     });
@@ -125,31 +150,28 @@ fn start_activation_listener(socket_path: &PathBuf) -> Result<Receiver<()>> {
     Ok(rx)
 }
 
-fn try_activate_existing_instance() -> Result<bool> {
-    let socket_path = activation_socket_path()?;
-
-    for _ in 0..10 {
-        match UnixStream::connect(&socket_path) {
-            Ok(mut stream) => {
-                stream
-                    .write_all(b"activate\n")
-                    .context("failed to send activation signal")?;
-                stream
-                    .flush()
-                    .context("failed to flush activation signal")?;
-                return Ok(true);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(err) => return Err(anyhow!(err)).context("failed to connect to activation socket"),
+fn contact_existing_instance(activate: bool) -> Result<bool> {
+    match UnixStream::connect(activation_socket_path()?) {
+        Ok(mut stream) => {
+            // The running copy ignores every message but "activate".
+            let message: &[u8] = if activate { b"activate\n" } else { b"hello\n" };
+            stream
+                .write_all(message)
+                .and_then(|()| stream.flush())
+                .context("failed to contact the running app")?;
+            Ok(true)
         }
+        // No socket, or one left behind by a crash.
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(anyhow!(err)).context("failed to connect to activation socket"),
     }
-
-    Ok(false)
 }
 
 fn is_addr_in_use_error(err: &anyhow::Error) -> bool {

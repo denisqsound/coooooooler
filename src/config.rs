@@ -16,7 +16,7 @@ pub struct CurveConfig {
     pub points: Vec<CurvePoint>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TargetSelector {
     pub sensor: Option<String>,
     pub group: Option<String>,
@@ -33,7 +33,7 @@ pub enum ReduceOp {
     Average,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CurvePoint {
     pub temp_c: f64,
     pub rpm: u32,
@@ -138,19 +138,19 @@ impl TargetSelector {
 }
 
 impl HysteresisState {
+    /// Holds the last speed until the temperature has dropped by `hysteresis_c`
+    /// from the point where that speed was chosen.
     pub fn apply(&mut self, temp_c: f64, candidate_rpm: u32, hysteresis_c: f64) -> u32 {
-        let final_rpm = match (self.last_temp_c, self.last_rpm) {
-            (Some(last_temp), Some(last_rpm))
-                if candidate_rpm < last_rpm && temp_c + hysteresis_c >= last_temp =>
-            {
-                last_rpm
-            }
-            _ => candidate_rpm,
-        };
+        if let (Some(last_temp), Some(last_rpm)) = (self.last_temp_c, self.last_rpm)
+            && candidate_rpm < last_rpm
+            && temp_c + hysteresis_c >= last_temp
+        {
+            return last_rpm;
+        }
 
         self.last_temp_c = Some(temp_c);
-        self.last_rpm = Some(final_rpm);
-        final_rpm
+        self.last_rpm = Some(candidate_rpm);
+        candidate_rpm
     }
 }
 
@@ -275,5 +275,20 @@ mod tests {
         assert_eq!(state.apply(70.0, 3200, 2.0), 3200);
         assert_eq!(state.apply(69.0, 3000, 2.0), 3200);
         assert_eq!(state.apply(66.5, 2800, 2.0), 2800);
+    }
+
+    #[test]
+    fn slow_cooldown_still_slows_the_fan() {
+        let mut state = HysteresisState::default();
+        state.apply(80.0, 5200, 2.0);
+        let mut rpm = 5200;
+        for step in 1..=20 {
+            let temp_c = 80.0 - f64::from(step);
+            rpm = state.apply(temp_c, 5200 - step as u32 * 130, 2.0);
+        }
+        assert!(
+            rpm < 3000,
+            "fan is stuck at {rpm} rpm after cooling by 20 degrees"
+        );
     }
 }

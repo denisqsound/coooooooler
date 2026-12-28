@@ -5,6 +5,7 @@ use crate::{
     smc_controller::AppleSmc,
 };
 use anyhow::{Result, bail};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum ControlBackend {
@@ -41,14 +42,21 @@ impl ControlBackend {
         }
     }
 
-    pub fn apply_plan(&self, smc: &AppleSmc, plan: &FanControlPlan) -> Result<()> {
+    /// Applies a plan. See [`HelperClient::apply_plan`] for the meaning of `lease`;
+    /// it has no effect on direct root access, where no helper is watching.
+    pub fn apply_plan(
+        &self,
+        smc: &AppleSmc,
+        plan: &FanControlPlan,
+        lease: Option<Duration>,
+    ) -> Result<()> {
         if plan.is_empty() {
             return Ok(());
         }
 
         match self {
             Self::DirectRoot => apply_plan_direct(smc, plan),
-            Self::Helper(client) => client.apply_plan(plan),
+            Self::Helper(client) => client.apply_plan(plan, lease),
             Self::Unavailable => bail!("no write backend available"),
         }
     }

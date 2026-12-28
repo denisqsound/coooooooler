@@ -56,8 +56,13 @@ impl HelperClient {
             .ok_or_else(|| anyhow!("helper returned no status payload"))
     }
 
-    pub fn apply_plan(&self, plan: &FanControlPlan) -> Result<()> {
-        let response = self.send(HelperRequest::ApplyPlan { plan: plan.clone() })?;
+    /// Applies a plan. With a `lease` the helper returns the fans to macOS on its
+    /// own if no further plan arrives in time.
+    pub fn apply_plan(&self, plan: &FanControlPlan, lease: Option<Duration>) -> Result<()> {
+        let response = self.send(HelperRequest::ApplyPlan {
+            plan: plan.clone(),
+            lease_ms: lease.map(|lease| lease.as_millis() as u64),
+        })?;
         if response.ok {
             Ok(())
         } else {
@@ -91,14 +96,12 @@ impl HelperClient {
 
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        reader
-            .read_line(&mut line)
-            .with_context(|| {
-                format!(
-                    "failed to read helper response within {}s",
-                    read_timeout.as_secs()
-                )
-            })?;
+        reader.read_line(&mut line).with_context(|| {
+            format!(
+                "failed to read helper response within {}s",
+                read_timeout.as_secs()
+            )
+        })?;
         if line.trim().is_empty() {
             bail!("helper returned an empty response");
         }
@@ -123,15 +126,30 @@ mod tests {
 
     #[test]
     fn ping_uses_short_timeout() {
-        assert_eq!(response_timeout(&HelperRequest::Ping), HELPER_REQUEST_TIMEOUT);
+        assert_eq!(
+            response_timeout(&HelperRequest::Ping),
+            HELPER_REQUEST_TIMEOUT
+        );
     }
 
     #[test]
     fn apply_plan_uses_extended_timeout() {
         let request = HelperRequest::ApplyPlan {
             plan: FanControlPlan::new(Vec::new()),
+            lease_ms: None,
         };
 
         assert_eq!(response_timeout(&request), HELPER_APPLY_PLAN_TIMEOUT);
+    }
+
+    #[test]
+    fn plans_from_older_clients_have_no_lease() {
+        let request: HelperRequest =
+            serde_json::from_str(r#"{"type":"apply_plan","plan":{"actions":[]}}"#).unwrap();
+
+        assert!(matches!(
+            request,
+            HelperRequest::ApplyPlan { lease_ms: None, .. }
+        ));
     }
 }

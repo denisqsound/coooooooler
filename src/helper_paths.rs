@@ -6,7 +6,20 @@ pub fn helper_install_dir() -> PathBuf {
     PathBuf::from("/Library/Application Support/AppleSiliconFanControl")
 }
 
+/// Lets a debug build run next to the installed app, against a stand-in helper.
+/// Release builds always use the real sockets.
+pub fn dev_socket_dir() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("COOOOOOOLER_DEV_SOCKET_DIR").map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
 pub fn helper_socket_path() -> PathBuf {
+    if let Some(dir) = dev_socket_dir() {
+        return dir.join("helper.sock");
+    }
     PathBuf::from("/var/run/apple-silicon-fan-control-helper.sock")
 }
 

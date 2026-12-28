@@ -5,6 +5,7 @@ vars:
   APP_BUNDLE: '{{.HOME}}/Applications/{{.APP_NAME}}.app'
   APP_CONTENTS_DIR: '{{.APP_BUNDLE}}/Contents'
   APP_MACOS_DIR: '{{.APP_CONTENTS_DIR}}/MacOS'
+  APP_RESOURCES_DIR: '{{.APP_CONTENTS_DIR}}/Resources'
   APP_PLIST: '{{.APP_CONTENTS_DIR}}/Info.plist'
   LEGACY_INSTALL_DIR: '{{.HOME}}/Applications/AppleSiliconFanControl'
   AUTOSTART_PLIST: '{{.HOME}}/Library/LaunchAgents/com.denisqsound.apple-silicon-fan-control.gui.plist'
@@ -38,7 +39,7 @@ tasks:
     cmds:
       - cargo build --release --bins
       - rm -rf "{{.LEGACY_INSTALL_DIR}}"
-      - mkdir -p "{{.APP_MACOS_DIR}}"
+      - mkdir -p "{{.APP_MACOS_DIR}}" "{{.APP_RESOURCES_DIR}}"
       - |
         cat > "{{.APP_PLIST}}" <<'EOF'
         <?xml version="1.0" encoding="UTF-8"?>
@@ -51,6 +52,8 @@ tasks:
           <string>{{.APP_NAME}}</string>
           <key>CFBundleExecutable</key>
           <string>{{.APP_NAME}}</string>
+          <key>CFBundleIconFile</key>
+          <string>AppIcon</string>
           <key>CFBundleIdentifier</key>
           <string>com.denisqsound.coooooooler</string>
           <key>CFBundleInfoDictionaryVersion</key>
@@ -60,21 +63,33 @@ tasks:
           <key>CFBundlePackageType</key>
           <string>APPL</string>
           <key>CFBundleShortVersionString</key>
-          <string>0.1.0</string>
+          <string>0.2.0</string>
           <key>CFBundleVersion</key>
-          <string>0.1.0</string>
+          <string>0.2.0</string>
           <key>LSMinimumSystemVersion</key>
           <string>13.0</string>
+          <key>NSHighResolutionCapable</key>
+          <true/>
         </dict>
         </plist>
         EOF
+      # Removed first: macOS kills a binary that was overwritten in place.
+      - rm -f "{{.GUI_BIN}}" "{{.HELPER_BIN}}"
+      - cp assets/AppIcon.icns "{{.APP_RESOURCES_DIR}}/AppIcon.icns"
       - cp target/release/apple-silicon-fan-control "{{.GUI_BIN}}"
       - cp target/release/apple-silicon-fan-control-helper "{{.HELPER_BIN}}"
       - chmod +x "{{.GUI_BIN}}" "{{.HELPER_BIN}}"
+      - touch "{{.APP_BUNDLE}}"
+      - |
+        if pkill -x "{{.APP_NAME}}"; then
+          for _ in $(seq 75); do pgrep -x "{{.APP_NAME}}" >/dev/null || break; sleep 0.2; done
+          open "{{.APP_BUNDLE}}"
+          echo "Restarted the running app"
+        fi
       - echo "Installed to {{.APP_BUNDLE}}"
 
   autostart:
-    desc: Enable app launch at login
+    desc: Launch the app in the menu bar at login
     deps: [install]
     cmds:
       - mkdir -p "{{.HOME}}/Library/LaunchAgents"
@@ -89,6 +104,7 @@ tasks:
           <key>ProgramArguments</key>
           <array>
             <string>{{.GUI_BIN}}</string>
+            <string>--background</string>
           </array>
           <key>RunAtLoad</key>
           <true/>

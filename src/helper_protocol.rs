@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelperRequest {
     Ping,
-    ApplyPlan { plan: FanControlPlan },
+    ApplyPlan {
+        plan: FanControlPlan,
+        /// How long the plan stays in force without another one. Helpers before
+        /// 0.2.0 ignore the field, older clients do not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease_ms: Option<u64>,
+    },
     ReadStatus,
 }
 

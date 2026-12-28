@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use apple_silicon_fan_control::{
     config::{CurveConfig, HysteresisState},
     control_backend::ControlBackend,
-    fan_control::{FanControlAction, FanControlPlan},
+    fan_control::{CONTROL_LEASE, FanControlAction, FanControlPlan},
     helper_client::HelperClient,
     helper_install::{helper_install_status, install_helper, uninstall_helper},
     platform::detect_system_info,
@@ -256,7 +256,10 @@ fn run_watch(config_path: &PathBuf, apply: bool, once: bool) -> Result<()> {
         );
 
         if let Some(backend) = &backend {
-            backend.apply_plan(&smc, &FanControlPlan::new(actions))?;
+            // `watch` steers continuously, so the fans should not stay pinned
+            // after it is interrupted.
+            let lease = CONTROL_LEASE.max(Duration::from_millis(config.sample_interval_ms) * 4);
+            backend.apply_plan(&smc, &FanControlPlan::new(actions), Some(lease))?;
             println!("applied to fans {:?}", config.fan_indices());
         }
 
@@ -292,7 +295,7 @@ fn run_set_rpm(fan: Option<usize>, fan_indices: &[usize], rpm: u32) -> Result<()
         );
     }
 
-    backend.apply_plan(&smc, &FanControlPlan::new(actions))?;
+    backend.apply_plan(&smc, &FanControlPlan::new(actions), None)?;
     Ok(())
 }
 
@@ -306,7 +309,7 @@ fn run_auto(fan: Option<usize>, fan_indices: &[usize]) -> Result<()> {
             fan_index: *fan_index,
         })
         .collect();
-    backend.apply_plan(&smc, &FanControlPlan::new(actions))?;
+    backend.apply_plan(&smc, &FanControlPlan::new(actions), None)?;
     println!("fans {:?} returned to automatic mode", fan_indices);
     Ok(())
 }
