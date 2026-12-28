@@ -9,7 +9,7 @@ use crate::{
     app_settings::{AppSettings, FanControlMode, ModeKind},
     config::{ReduceOp, TargetSelector},
     engine::{Access, Engine, FanStatus, REFRESH_INTERVAL_RANGE_MS, Snapshot},
-    heat::{HeatSource, MAX_SOURCES},
+    heat::{HeatSource, MAX_SOURCES, MIN_WATTS},
     helper_install::HelperAction,
     menu_bar::{self, MenuBar, WindowRequests},
     policy::FULL_SPEED_TEMP_RANGE_C,
@@ -35,8 +35,7 @@ use theme::Palette;
 
 const APP_DISPLAY_NAME: &str = "coooooooler";
 const MARGIN: f32 = 24.0;
-/// Heading and rows of the list of apps.
-const HEAT_SECTION_HEIGHT: f32 = 28.0 + MAX_SOURCES as f32 * widgets::HEAT_ROW_HEIGHT;
+const HEAT_HEADING_HEIGHT: f32 = 28.0;
 /// Power that fills a bar in that list, unless an app uses more.
 const HEAT_SCALE_WATTS: f64 = 5.0;
 
@@ -85,6 +84,12 @@ struct FanControlApp {
     selected_fan: usize,
     custom_sensor: String,
     icons: HashMap<PathBuf, Option<TextureHandle>>,
+    /// Apps whose programs are listed, with the number of rows reserved for them.
+    open_sources: HashMap<PathBuf, usize>,
+    chart_bottom: f32,
+    /// Height of everything below the chart except for the list of apps, as
+    /// measured in the last frame. The chart takes what is left of the window.
+    below_chart: f32,
 }
 
 impl FanControlApp {
@@ -135,6 +140,9 @@ impl FanControlApp {
             selected_fan: 0,
             custom_sensor: String::new(),
             icons: HashMap::new(),
+            open_sources: HashMap::new(),
+            chart_bottom: 0.0,
+            below_chart: 90.0,
         }
     }
 
@@ -151,6 +159,31 @@ impl FanControlApp {
         self.window_visible.store(false, Ordering::Relaxed);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         menu_bar::set_dock_icon_visible(false);
+    }
+
+    fn content(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
+        self.banners(ui, snapshot);
+        if snapshot.fans.is_empty() {
+            if snapshot.error.is_none() {
+                ui.weak("Reading the fans…");
+            }
+            return;
+        }
+        self.fans(ui, snapshot);
+        ui.add_space(8.0);
+        self.controls(ui, snapshot);
+        ui.add_space(8.0);
+        let sources = snapshot.heat_sources.as_deref();
+        self.heat_sources(ui, sources);
+        ui.add_space(6.0);
+        ui.weak(footer(&snapshot.settings));
+
+        let below_chart =
+            ui.min_rect().bottom() - self.chart_bottom - self.heat_section_height(sources);
+        if (below_chart - self.below_chart).abs() > 0.5 {
+            self.below_chart = below_chart;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn title_bar(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
@@ -340,6 +373,7 @@ impl FanControlApp {
         });
         ui.add_space(4.0);
 
+        let heat_height = self.heat_section_height(snapshot.heat_sources.as_deref());
         let followed = followed_keys(&fan.mode, snapshot);
         let dragged_to = Chart {
             mode: &fan.mode,
@@ -352,11 +386,11 @@ impl FanControlApp {
             },
             sensor_name: &|label| capitalized(&sensor_name(label)),
         }
-        // Leaves room for the sentence, the apps and the footer below.
         .show(
             ui,
-            (ui.available_height() - 82.0 - HEAT_SECTION_HEIGHT).max(170.0),
+            (ui.available_height() - self.below_chart - heat_height).max(170.0),
         );
+        self.chart_bottom = ui.min_rect().bottom();
         ui.add_space(4.0);
 
         let mut mode = fan.mode.clone();
@@ -373,22 +407,33 @@ impl FanControlApp {
         }
     }
 
+    /// The list has room for a full set of apps at any time, and an open app never
+    /// gives back rows. Otherwise everything would move whenever a program ends.
+    fn heat_section_height(&mut self, sources: Option<&[HeatSource]>) -> f32 {
+        let mut rows = MAX_SOURCES;
+        for source in sources.unwrap_or_default() {
+            if let Some(reserved) = self.open_sources.get_mut(&source.path) {
+                *reserved = (*reserved).max(heat_parts(source).len());
+                rows += *reserved;
+            }
+        }
+        HEAT_HEADING_HEIGHT + rows as f32 * widgets::HEAT_ROW_HEIGHT
+    }
+
     /// Lists the apps that use the most power.
     fn heat_sources(&mut self, ui: &mut Ui, sources: Option<&[HeatSource]>) {
-        // The height stays the same for any number of apps, so that nothing
-        // below or above moves.
-        let size = vec2(ui.available_width(), HEAT_SECTION_HEIGHT);
+        let size = vec2(ui.available_width(), self.heat_section_height(sources));
         ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(size);
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
-                ui.set_height(28.0);
+                ui.set_height(HEAT_HEADING_HEIGHT);
                 ui.label(RichText::new("Producing the most heat").font(theme::strong(13.0)));
             })
             .response
             .on_hover_text(
-                "CPU power of your apps and tools. One watt of power becomes one watt of heat. \
-                 Graphics and macOS services are not included.",
+                "CPU power of your apps and everything they started. One watt of power becomes \
+                 one watt of heat. Graphics and macOS services are not included.",
             );
 
             match sources {
@@ -401,12 +446,32 @@ impl FanControlApp {
                 Some(sources) => {
                     let scale = sources[0].watts.max(HEAT_SCALE_WATTS);
                     for source in sources {
-                        let icon = self.icon(ui.ctx(), &source.path);
-                        widgets::heat_row(ui, source, icon.as_ref(), scale);
+                        self.heat_source(ui, source, scale);
                     }
                 }
             }
         });
+    }
+
+    fn heat_source(&mut self, ui: &mut Ui, source: &HeatSource, scale: f64) {
+        let reserved = self.open_sources.get(&source.path).copied();
+        let open =
+            (reserved.is_some() || !source.programs.is_empty()).then_some(reserved.is_some());
+        let icon = self.icon(ui.ctx(), &source.path);
+        if widgets::heat_row(ui, source, icon.as_ref(), open, scale)
+            && self.open_sources.remove(&source.path).is_none()
+        {
+            self.open_sources.insert(source.path.clone(), 0);
+        }
+
+        if let Some(reserved) = reserved {
+            let parts = heat_parts(source);
+            for (name, watts) in &parts {
+                widgets::heat_part_row(ui, source, name, *watts, scale);
+            }
+            let unused = reserved.saturating_sub(parts.len());
+            ui.add_space(unused as f32 * widgets::HEAT_ROW_HEIGHT);
+        }
     }
 
     fn icon(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
@@ -574,32 +639,19 @@ impl eframe::App for FanControlApp {
             .frame(egui::Frame::new().fill(Palette::of(ui).background))
             .show_inside(ui, |ui| {
                 self.title_bar(ui, &snapshot);
-                egui::Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: MARGIN as i8,
-                        right: MARGIN as i8,
-                        top: 0,
-                        bottom: 16,
-                    })
+                // The margin is inside of the scroll area, so that its bar, should
+                // the window be too small, does not cover anything.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                self.banners(ui, &snapshot);
-                                if snapshot.fans.is_empty() {
-                                    if snapshot.error.is_none() {
-                                        ui.weak("Reading the fans…");
-                                    }
-                                    return;
-                                }
-                                self.fans(ui, &snapshot);
-                                ui.add_space(8.0);
-                                self.controls(ui, &snapshot);
-                                ui.add_space(8.0);
-                                self.heat_sources(ui, snapshot.heat_sources.as_deref());
-                                ui.add_space(6.0);
-                                ui.weak(footer(&snapshot.settings));
-                            });
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: MARGIN as i8,
+                                right: MARGIN as i8,
+                                top: 0,
+                                bottom: 16,
+                            })
+                            .show(ui, |ui| self.content(ui, &snapshot));
                     });
             });
     }
@@ -662,6 +714,20 @@ fn banner(ui: &mut Ui, text: &str, action: &str, enabled: bool) -> bool {
         .inner;
     ui.add_space(4.0);
     clicked
+}
+
+/// What the power of an app consists of, the hottest part first.
+fn heat_parts(source: &HeatSource) -> Vec<(String, f64)> {
+    let mut parts: Vec<_> = source
+        .programs
+        .iter()
+        .map(|program| (program.name.clone(), program.watts))
+        .collect();
+    if source.own_watts >= MIN_WATTS {
+        parts.push((format!("{} itself", source.name), source.own_watts));
+    }
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    parts
 }
 
 fn sensors_button(ui: &mut Ui, snapshot: &Snapshot) {

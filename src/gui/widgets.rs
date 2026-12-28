@@ -1,5 +1,9 @@
 use super::theme::{Palette, figures, small, strong};
-use crate::{engine::FanStatus, heat::HeatSource, policy};
+use crate::{
+    engine::FanStatus,
+    heat::{HeatSource, format_power},
+    policy,
+};
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     TextFormat, TextureHandle, Ui, WidgetInfo, WidgetType, pos2,
@@ -253,23 +257,108 @@ pub fn fan_readout(
 }
 
 pub const HEAT_ROW_HEIGHT: f32 = 24.0;
+const HEAT_NAME_WIDTH: f32 = 300.0;
+const HEAT_POWER_WIDTH: f32 = 56.0;
+/// Room for the triangle that opens a row.
+const HEAT_INDENT: f32 = 14.0;
+const ICON_SIZE: f32 = 18.0;
 
-/// One app and the power it uses. The bar is neutral, because color stands for
-/// temperature. `scale_watts` fills it completely.
-pub fn heat_row(ui: &mut Ui, source: &HeatSource, icon: Option<&TextureHandle>, scale_watts: f64) {
-    const NAME_WIDTH: f32 = 220.0;
-    const POWER_WIDTH: f32 = 56.0;
+/// Draws text that ends with an ellipsis if it is too long. Returns the width.
+fn paint_truncated(ui: &Ui, left_center: Pos2, text: &str, color: Color32, width: f32) -> f32 {
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat::simple(super::theme::body(), color),
+    );
+    job.wrap = TextWrapping::truncate_at_width(width);
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    ui.painter()
+        .galley(left_center - vec2(0.0, size.y * 0.5), galley, color);
+    size.x
+}
+
+/// The bar is neutral, because color stands for temperature.
+fn paint_power(ui: &Ui, row: Rect, id: egui::Id, watts: f64, scale_watts: f64, thickness: f32) {
     let palette = Palette::of(ui);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HEAT_ROW_HEIGHT), Sense::hover());
-    let power = source.power();
+    let bar = Rect::from_x_y_ranges(
+        row.left() + HEAT_INDENT + ICON_SIZE + 8.0 + HEAT_NAME_WIDTH + 12.0
+            ..=row.right() - HEAT_POWER_WIDTH,
+        row.center().y - thickness * 0.5..=row.center().y + thickness * 0.5,
+    );
+    let radius = thickness * 0.5;
+    ui.painter().rect_filled(bar, radius, palette.control);
+    let share = (watts / scale_watts).clamp(0.0, 1.0) as f32;
+    let share = ui.ctx().animate_value_with_time(id, share, 0.35);
+    let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(thickness));
+    ui.painter().rect_filled(filled, radius, palette.muted);
+    ui.painter().text(
+        row.right_center(),
+        Align2::RIGHT_CENTER,
+        format_power(watts),
+        super::theme::body(),
+        palette.text,
+    );
+}
+
+/// One app and the power it uses. `open` tells whether the programs it started
+/// are listed below, `None` if there are none. Returns `true` when clicked.
+/// `scale_watts` fills the bar completely.
+pub fn heat_row(
+    ui: &mut Ui,
+    source: &HeatSource,
+    icon: Option<&TextureHandle>,
+    open: Option<bool>,
+    scale_watts: f64,
+) -> bool {
+    let palette = Palette::of(ui);
+    let sense = if open.is_some() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let size = vec2(ui.available_width(), HEAT_ROW_HEIGHT);
+    let (_, rect) = ui.allocate_space(size);
+    // Tied to the app and not to the position, which changes with the order.
+    let id = ui.id().with(&source.path);
+    let response = ui.interact(rect, id, sense);
+    let programs = source
+        .programs
+        .iter()
+        .map(|program| program.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     response.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Label, true, format!("{}: {power}", source.name))
+        let mut text = format!("{}: {}", source.name, format_power(source.watts));
+        if !programs.is_empty() {
+            text += &format!(", started {programs}");
+        }
+        WidgetInfo::selected(WidgetType::CollapsingHeader, true, open == Some(true), text)
     });
+    if open.is_some() && response.hovered() {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(6.0, 0.0)),
+            6.0,
+            palette.control.gamma_multiply(0.45),
+        );
+    }
+    focus_ring(ui, &response, rect, 6.0);
+
+    if let Some(open) = open {
+        let t = ui.ctx().animate_bool_with_time(id.with("open"), open, 0.12);
+        let center = pos2(rect.left() + 4.0, rect.center().y);
+        let rotation = egui::emath::Rot2::from_angle(t * TAU * 0.25);
+        let triangle = [vec2(-2.5, -4.0), vec2(3.5, 0.0), vec2(-2.5, 4.0)]
+            .map(|corner| center + rotation * corner);
+        ui.painter().add(Shape::convex_polygon(
+            triangle.to_vec(),
+            palette.muted,
+            Stroke::NONE,
+        ));
+    }
 
     let icon_rect = Rect::from_center_size(
-        pos2(rect.left() + 9.0, rect.center().y),
-        egui::Vec2::splat(18.0),
+        pos2(rect.left() + HEAT_INDENT + ICON_SIZE * 0.5, rect.center().y),
+        egui::Vec2::splat(ICON_SIZE),
     );
     if let Some(icon) = icon {
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -277,39 +366,34 @@ pub fn heat_row(ui: &mut Ui, source: &HeatSource, icon: Option<&TextureHandle>, 
             .image(icon.id(), icon_rect, whole, Color32::WHITE);
     }
 
-    let mut name = LayoutJob::single_section(
-        source.name.clone(),
-        TextFormat::simple(super::theme::body(), palette.text),
-    );
-    name.wrap = TextWrapping::truncate_at_width(NAME_WIDTH);
-    let name = ui.painter().layout_job(name);
-    ui.painter().galley(
-        pos2(
-            icon_rect.right() + 8.0,
-            rect.center().y - name.size().y * 0.5,
-        ),
-        name,
-        palette.text,
-    );
+    let mut left = icon_rect.right_center() + vec2(8.0, 0.0);
+    let name_width = paint_truncated(ui, left, &source.name, palette.text, HEAT_NAME_WIDTH);
+    left.x += name_width + 8.0;
+    let room = HEAT_NAME_WIDTH - name_width - 8.0;
+    if open == Some(false) && room > 40.0 {
+        paint_truncated(ui, left, &programs, palette.muted, room);
+    }
+    paint_power(ui, rect, id.with("power"), source.watts, scale_watts, 6.0);
+    response
+        .on_hover_text(source.path.display().to_string())
+        .clicked()
+}
 
-    let bar = Rect::from_x_y_ranges(
-        icon_rect.right() + 8.0 + NAME_WIDTH + 12.0..=rect.right() - POWER_WIDTH,
-        rect.center().y - 3.0..=rect.center().y + 3.0,
-    );
-    ui.painter().rect_filled(bar, 3.0, palette.control);
-    let share = (source.watts / scale_watts).clamp(0.0, 1.0) as f32;
-    let share = ui
-        .ctx()
-        .animate_value_with_time(ui.id().with(&source.path), share, 0.35);
-    let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(6.0));
-    ui.painter().rect_filled(filled, 3.0, palette.muted);
-
-    ui.painter().text(
-        rect.right_center(),
-        Align2::RIGHT_CENTER,
-        power,
-        super::theme::body(),
-        palette.text,
-    );
-    response.on_hover_text(source.path.display().to_string());
+/// A part of an app below its row.
+pub fn heat_part_row(ui: &mut Ui, source: &HeatSource, name: &str, watts: f64, scale_watts: f64) {
+    let palette = Palette::of(ui);
+    let size = vec2(ui.available_width(), HEAT_ROW_HEIGHT);
+    let (_, rect) = ui.allocate_space(size);
+    let id = ui.id().with((&source.path, name));
+    ui.interact(rect, id, Sense::hover()).widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Label,
+            true,
+            format!("{name}: {}", format_power(watts)),
+        )
+    });
+    let indent = 14.0;
+    let left = rect.left_center() + vec2(HEAT_INDENT + ICON_SIZE + 8.0 + indent, 0.0);
+    paint_truncated(ui, left, name, palette.muted, HEAT_NAME_WIDTH - indent);
+    paint_power(ui, rect, id.with("power"), watts, scale_watts, 3.0);
 }

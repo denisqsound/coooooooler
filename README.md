@@ -46,12 +46,13 @@ turn off `Keep running after closing the window` in `Settings`.
 
 ## What Produces The Heat
 
-The window lists the five apps and tools that use the most power, the menu bar the top
-three. macOS counts the energy the CPU spends on every process, and practically all of it
+The window lists the five apps that use the most power, the menu bar the top three. Click
+an app in the window to see the programs it started and the power each of them uses. macOS counts the energy the CPU spends on every process, and practically all of it
 turns into heat. The values are averaged over about ten seconds.
 
-- helper processes count towards their app, so a browser is one entry with all of its tabs
-- command line tools appear under their own name, with all running copies added up
+- helper processes, command line tools and build jobs count towards the app that started
+  them, for example a compiler towards the terminal or editor it runs in
+- programs that no app started appear under their own name
 - power used by the GPU is not included
 - processes of macOS and of other users are not included, because reading them needs root
 

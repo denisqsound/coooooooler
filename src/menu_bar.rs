@@ -4,7 +4,7 @@ use crate::{
     app_icon,
     app_settings::ModeKind,
     engine::{Engine, FanStatus, Snapshot},
-    heat::HeatSource,
+    heat::{HeatSource, format_power},
     policy,
 };
 use objc2::{
@@ -34,7 +34,7 @@ const APP_NAME: &str = "coooooooler";
 const ROW_WIDTH: f64 = 280.0;
 const ROW_HEIGHT: f64 = 44.0;
 const ROW_INSET: f64 = 14.0;
-const HEAT_ROW_HEIGHT: f64 = 24.0;
+const HEAT_ROW_HEIGHT: f64 = 38.0;
 const HEAT_ROWS: usize = 3;
 
 /// Requests from outside the window that the window has to carry out.
@@ -150,47 +150,53 @@ impl FanRow {
     }
 }
 
-/// An app and the power it uses.
+/// An app, the power it uses and the programs it started.
 struct HeatRow {
     view: Retained<NSView>,
     icon: Retained<NSImageView>,
     icon_path: RefCell<PathBuf>,
     name: Retained<NSTextField>,
+    programs: Retained<NSTextField>,
     power: Retained<NSTextField>,
 }
 
 impl HeatRow {
+    const TEXT_X: f64 = ROW_INSET + 28.0;
+    const TEXT_WIDTH: f64 = ROW_WIDTH - ROW_INSET - 60.0 - Self::TEXT_X;
+
     fn new(mtm: MainThreadMarker) -> Self {
         let view = NSView::initWithFrame(
             NSView::alloc(mtm),
             frame(0.0, 0.0, ROW_WIDTH, HEAT_ROW_HEIGHT),
         );
         let icon = NSImageView::new(mtm);
-        icon.setFrame(frame(ROW_INSET, 4.0, 16.0, 16.0));
+        icon.setFrame(frame(ROW_INSET, 9.0, 20.0, 20.0));
         view.addSubview(&icon);
-        let power_x = ROW_WIDTH - ROW_INSET - 60.0;
-        let name = label(
-            &view,
-            frame(ROW_INSET + 22.0, 3.0, power_x - ROW_INSET - 22.0, 17.0),
-            false,
+        let text = |rect: NSRect, alignment: NSTextAlignment| {
+            let field = label(&view, rect, false, alignment, mtm);
+            field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            field
+        };
+        let programs = text(
+            frame(Self::TEXT_X, 3.0, Self::TEXT_WIDTH, 15.0),
             NSTextAlignment::Left,
-            mtm,
         );
-        name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let power = label(
-            &view,
-            frame(power_x, 3.0, 60.0, 17.0),
-            false,
-            NSTextAlignment::Right,
-            mtm,
-        );
+        programs.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        programs.setTextColor(Some(&NSColor::secondaryLabelColor()));
 
         Self {
-            view,
             icon,
             icon_path: RefCell::default(),
-            name,
-            power,
+            name: text(
+                frame(Self::TEXT_X, 18.0, Self::TEXT_WIDTH, 17.0),
+                NSTextAlignment::Left,
+            ),
+            programs,
+            power: text(
+                frame(ROW_WIDTH - ROW_INSET - 60.0, 10.5, 60.0, 17.0),
+                NSTextAlignment::Right,
+            ),
+            view,
         }
     }
 
@@ -199,9 +205,20 @@ impl HeatRow {
             self.icon.setImage(Some(&app_icon::of_file(&source.path)));
             self.icon_path.replace(source.path.clone());
         }
+        let programs = source
+            .programs
+            .iter()
+            .map(|program| program.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Centered while there is no second line.
+        let name_y = if programs.is_empty() { 10.5 } else { 18.0 };
+        self.name
+            .setFrame(frame(Self::TEXT_X, name_y, Self::TEXT_WIDTH, 17.0));
         self.name.setStringValue(&NSString::from_str(&source.name));
+        self.programs.setStringValue(&NSString::from_str(&programs));
         self.power
-            .setStringValue(&NSString::from_str(&source.power()));
+            .setStringValue(&NSString::from_str(&format_power(source.watts)));
     }
 }
 
