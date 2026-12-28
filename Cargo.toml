@@ -1,6 +1,6 @@
 [package]
 name = "apple-silicon-fan-control"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 default-run = "apple-silicon-fan-control"
 
@@ -14,3 +14,50 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 smc-lib = "0.1.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "NSApplication",
+  "NSBitmapImageRep",
+  "NSButton",
+  "NSCell",
+  "NSColor",
+  "NSControl",
+  "NSFont",
+  "NSFontDescriptor",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSImage",
+  "NSImageCell",
+  "NSImageRep",
+  "NSImageView",
+  "NSMenu",
+  "NSMenuItem",
+  "NSParagraphStyle",
+  "NSProgressIndicator",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSText",
+  "NSTextField",
+  "NSView",
+  "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSAppleEventDescriptor",
+  "NSAppleEventManager",
+  "NSDate",
+  "NSGeometry",
+  "NSObjCRuntime",
+  "NSProcessInfo",
+  "NSRunLoop",
+  "NSString",
+  "NSThread",
+  "NSTimer",
+] }

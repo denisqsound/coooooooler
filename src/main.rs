@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 enum ManagementCommand {
-    Gui,
+    Gui { start_hidden: bool },
     InstallHelper,
     UninstallHelper,
     HelperStatus,
@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     };
 
     match command {
-        ManagementCommand::Gui => match run_gui() {
+        ManagementCommand::Gui { start_hidden } => match run_gui(start_hidden) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("{err}");
@@ -68,7 +68,9 @@ fn main() -> ExitCode {
 fn parse_command() -> Result<ManagementCommand, String> {
     let mut args = std::env::args().skip(1);
     let Some(first) = args.next() else {
-        return Ok(ManagementCommand::Gui);
+        return Ok(ManagementCommand::Gui {
+            start_hidden: false,
+        });
     };
 
     if args.next().is_some() {
@@ -76,6 +78,8 @@ fn parse_command() -> Result<ManagementCommand, String> {
     }
 
     match first.as_str() {
+        // For launch at login: only the menu bar icon, no window.
+        "--background" => Ok(ManagementCommand::Gui { start_hidden: true }),
         "--install-helper" => Ok(ManagementCommand::InstallHelper),
         "--uninstall-helper" => Ok(ManagementCommand::UninstallHelper),
         "--helper-status" => Ok(ManagementCommand::HelperStatus),
@@ -83,16 +87,19 @@ fn parse_command() -> Result<ManagementCommand, String> {
     }
 }
 
-fn run_gui() -> eframe::Result<()> {
-    let instance_guard = match apple_silicon_fan_control::single_instance::SingleInstanceGuard::acquire_or_activate_existing() {
-        Ok(Some(guard)) => guard,
-        Ok(None) => return Ok(()),
-        Err(err) => {
-            eprintln!("{err}");
-            apple_silicon_fan_control::single_instance::show_already_running_notice();
-            return Ok(());
-        }
-    };
+fn run_gui(start_hidden: bool) -> eframe::Result<()> {
+    let instance_guard =
+        match apple_silicon_fan_control::single_instance::SingleInstanceGuard::acquire(
+            !start_hidden,
+        ) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => return Ok(()),
+            Err(err) => {
+                eprintln!("{err}");
+                apple_silicon_fan_control::single_instance::show_already_running_notice();
+                return Ok(());
+            }
+        };
 
-    apple_silicon_fan_control::gui::run(instance_guard)
+    apple_silicon_fan_control::gui::run(instance_guard, start_hidden)
 }
