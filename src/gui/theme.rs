@@ -1,11 +1,11 @@
 //! Colors and type. Everything is neutral except temperature: if something in
 //! the window has a color, the color tells how hot it is.
 
-use eframe::egui::{
+use egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Stroke,
     Theme, epaint::text::VariationCoords,
 };
-use std::sync::Arc;
+use std::{fs::File, os::fd::AsRawFd, sync::Arc};
 
 pub struct Palette {
     pub background: Color32,
@@ -105,20 +105,38 @@ pub fn install(ctx: &egui::Context) {
     }
 }
 
+/// Makes a file readable as memory. macOS loads only the parts that are used and
+/// can drop them at any time, while a copy would take up 10 MB for the fonts.
+/// The file has to stay unchanged, which holds for everything in `/System`.
+fn map_file(path: &str) -> Option<&'static [u8]> {
+    let file = File::open(path).ok()?;
+    let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    // SAFETY: a new read-only mapping does not affect existing memory. It fails
+    // for an empty file.
+    let start = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if start == libc::MAP_FAILED {
+        return None;
+    }
+    // SAFETY: the mapping has this length and is never removed.
+    Some(unsafe { std::slice::from_raw_parts(start.cast(), length) })
+}
+
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
 
-    // The system fonts are read from the Mac instead of being shipped with the
-    // app. They live as long as the app does, so leaking them avoids a copy per
-    // weight.
-    let load = |path: &str| -> Option<&'static [u8]> {
-        std::fs::read(path)
-            .ok()
-            .map(|bytes| &*Box::leak(bytes.into_boxed_slice()))
-    };
-    let text = load("/System/Library/Fonts/SFNS.ttf");
-    let rounded = load("/System/Library/Fonts/SFNSRounded.ttf");
+    // The system fonts are read from the Mac instead of being shipped with the app.
+    let text = map_file("/System/Library/Fonts/SFNS.ttf");
+    let rounded = map_file("/System/Library/Fonts/SFNSRounded.ttf");
 
     for (family, bytes, weight) in [
         (FontFamily::Proportional, text, 400.0),
