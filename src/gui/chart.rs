@@ -3,7 +3,7 @@
 
 use super::theme::{Palette, small, strong};
 use crate::{app_settings::FanControlMode, policy, runtime::SensorSnapshot};
-use eframe::egui::{
+use egui::{
     self, Align2, CursorIcon, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo,
     epaint::PathStroke, pos2, vec2,
 };

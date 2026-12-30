@@ -1,8 +1,11 @@
 //! The main window.
 
 mod chart;
+mod raster;
+mod screen;
 mod theme;
 mod widgets;
+mod window;
 
 use crate::{
     app_icon,
@@ -19,9 +22,10 @@ use crate::{
     single_instance::SingleInstanceGuard,
 };
 use chart::Chart;
-use eframe::egui::{
+use egui::{
     self, Align, Button, ColorImage, DragValue, Key, Layout, Modifiers, Popup, PopupCloseBehavior,
-    RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, ViewportCommand, vec2,
+    RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, ViewportBuilder, ViewportCommand,
+    vec2,
 };
 use std::{
     collections::HashMap,
@@ -39,35 +43,22 @@ const HEAT_HEADING_HEIGHT: f32 = 28.0;
 /// Power that fills a bar in that list, unless an app uses more.
 const HEAT_SCALE_WATTS: f64 = 5.0;
 
-pub fn run(instance_guard: SingleInstanceGuard, start_hidden: bool) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_DISPLAY_NAME)
-            .with_inner_size([760.0, 780.0])
-            .with_min_inner_size([680.0, 640.0])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false)
-            // An empty icon keeps the one from the app bundle.
-            .with_icon(egui::IconData::default()),
-        ..Default::default()
-    };
+pub fn run(instance_guard: SingleInstanceGuard, start_hidden: bool) -> anyhow::Result<()> {
+    let window = ViewportBuilder::default()
+        .with_title(APP_DISPLAY_NAME)
+        .with_inner_size([760.0, 780.0])
+        .with_min_inner_size([680.0, 640.0])
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+        .with_visible(!start_hidden);
     let engine = Engine::start();
     let app_engine = engine.clone();
 
-    let result = eframe::run_native(
-        APP_DISPLAY_NAME,
-        options,
-        Box::new(move |cc| {
-            theme::install(&cc.egui_ctx);
-            Ok(Box::new(FanControlApp::new(
-                &cc.egui_ctx,
-                instance_guard,
-                app_engine,
-                start_hidden,
-            )))
-        }),
-    );
+    let result = window::run(window, move |ctx| {
+        theme::install(ctx);
+        FanControlApp::new(ctx, instance_guard, app_engine, start_hidden)
+    });
     // Already done on a regular exit. This covers a window that failed to open.
     engine.shutdown();
     result
@@ -602,8 +593,8 @@ impl FanControlApp {
     }
 }
 
-impl eframe::App for FanControlApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl window::App for FanControlApp {
+    fn logic(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.hide_on_start) {
             self.hide_window(ctx);
         }
@@ -631,7 +622,7 @@ impl eframe::App for FanControlApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui) {
         let snapshot = self.engine.snapshot();
         self.selected_fan = self.selected_fan.min(snapshot.fans.len().saturating_sub(1));
 

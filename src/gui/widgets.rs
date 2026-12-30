@@ -4,7 +4,7 @@ use crate::{
     heat::{HeatSource, format_power},
     policy,
 };
-use eframe::egui::{
+use egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     TextFormat, TextureHandle, Ui, WidgetInfo, WidgetType, pos2,
     text::{LayoutJob, TextWrapping},

@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         ManagementCommand::Gui { start_hidden } => match run_gui(start_hidden) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("{err}");
+                eprintln!("{err:#}");
                 ExitCode::from(1)
             }
         },
@@ -87,7 +87,7 @@ fn parse_command() -> Result<ManagementCommand, String> {
     }
 }
 
-fn run_gui(start_hidden: bool) -> eframe::Result<()> {
+fn run_gui(start_hidden: bool) -> anyhow::Result<()> {
     let instance_guard =
         match apple_silicon_fan_control::single_instance::SingleInstanceGuard::acquire(
             !start_hidden,

@@ -79,7 +79,7 @@ The last two need helper 0.2.0. The app offers to update an older one.
 - `src/engine.rs`: control loop on a background thread, independent of the window
 - `src/policy.rs`: how fast a fan should spin at a given temperature
 - `src/heat.rs`: power used by each app
-- `src/gui/`: main window
+- `src/gui/`: main window, drawn on the CPU because macOS reserves hundreds of megabytes for apps that draw with the GPU
 - `src/menu_bar.rs`: menu bar icon and menu
 - `src/helper_server.rs`: privileged helper that writes to SMC
 - `src/bin/`: helper and CLI binaries
